@@ -18,6 +18,9 @@ Turn a URL into rendered HTML, readable Markdown, structured data, or a PNG scre
 - Explicit deadlines, cancellation, and typed errors.
 - No automatic retries of metered requests or browser creation.
 
+
+> This branch targets 0.2.0. Build/install this checkout until the registry release is available. Published 0.1.0 does not support the current screenshot, JSON and cloud-browser contracts. See the [migration guide](./MIGRATION.md).
+
 ## Install
 
 ```bash
@@ -73,8 +76,8 @@ import AdsCrawl from 'adscrawl';
 const client = new AdsCrawl();
 const html = await client.html({ url: 'https://www.adscrawl.net' });
 console.log(html);
-const article = await client.article({ url: 'https://www.adscrawl.net' });
-console.log(article.title, article.textContent);
+const article = await client.json({ url: 'https://www.adscrawl.net' });
+console.log(article);
 
 const png = await client.screenshot({
   url: 'https://www.adscrawl.net',
@@ -85,7 +88,7 @@ const png = await client.screenshot({
 await writeFile('page.png', png);
 ```
 
-`html()` returns a string for `contentMode: 'html'` (the default) or `'markdown'`, and an `Article` for `'json'`. `markdown()` and `article()` are conveniences for those modes. `screenshot()` returns a `Uint8Array` containing a PNG.
+`html()` returns a string for `contentMode: 'html'` (the default) or `'markdown'`, and an extracted JSON object for `'json'`. `json()` returns the extracted object; `article()` is a deprecated alias without a fixed schema. `screenshot()` returns a `Uint8Array` containing a PNG.
 
 Pass `selector` to extract an element or capture its screenshot. Page operations also accept `locale`, `timezoneId`, `geolocation`, `cookies`, `fingerprint`, and User-Agent settings. Use a custom `proxy` **or** managed `countryCode`, such as `US` or `GLOBAL`; they are mutually exclusive.
 
@@ -148,7 +151,7 @@ const png = await client.screenshot({
     hardware: 'random',
     doNotTrack: 'random',
   },
-}, { timeoutMs: 75_000 });
+}, { timeoutMs: 100_000 });
 
 const output = 'browserscan.png';
 await writeFile(output, png);
@@ -277,64 +280,13 @@ try {
 
 ## Persistent cloud browsers
 
-Cloud browser profiles retain their configuration after stop. API-key starts require an explicit, top-level custom proxy on **every** start, even when a proxy was saved in the profile.
+Create a saved profile, then start it with empty options. Put proxy, cookies and fingerprint settings in `browserSettings` on create/update. The removed `launch` operation now raises a migration error before making a request.
 
-Set `ADSCRAWL_PROXY_SERVER` to your HTTP or SOCKS5 proxy URL with an explicit port. If authentication is needed, also set `ADSCRAWL_PROXY_USERNAME` and `ADSCRAWL_PROXY_PASSWORD`.
+The start response can include both a signed CDP URL and an owner-authenticated Live URL. If `cdpBaseUrl` is null, inspect `cdpErrorCode` and request a new endpoint; do not start another browser. Open Live privately to watch the Agent, complete login or verification, and intervene. Closing Live or CDP does not stop the runtime.
 
-```ts
-import { setTimeout as delay } from 'node:timers/promises';
-import AdsCrawl, {
-  AdsCrawlAPIError,
-  AdsCrawlConnectionError,
-  AdsCrawlTimeoutError,
-} from 'adscrawl';
+A `stopping` response is pending: poll the profile until `stopped`. Stop retains the profile; delete requires a stopped profile. List and detail responses are summaries and do not guarantee `browserSettings`.
 
-const client = new AdsCrawl();
-const server = process.env.ADSCRAWL_PROXY_SERVER;
-if (!server) throw new Error('Set ADSCRAWL_PROXY_SERVER to your proxy URL.');
-const username = process.env.ADSCRAWL_PROXY_USERNAME;
-const password = process.env.ADSCRAWL_PROXY_PASSWORD;
-if (Boolean(username) !== Boolean(password)) {
-  throw new Error('Set both proxy username and password, or neither.');
-}
-const proxy = username && password ? { server, username, password } : { server };
-
-async function stopAndWait(id: string) {
-  const end = Date.now() + 120_000;
-  while (Date.now() < end) {
-    try {
-      const stopped = await client.cloudBrowsers.stop(id, {
-        timeoutMs: Math.max(1, Math.min(10_000, end - Date.now())),
-      });
-      if (stopped.runtime.status === 'stopped') return;
-    } catch (error) {
-      const retryable = error instanceof AdsCrawlTimeoutError
-        || error instanceof AdsCrawlConnectionError
-        || (error instanceof AdsCrawlAPIError
-          && (error.code === 'CDP_SESSION_STARTING' || error.status >= 500));
-      if (!retryable) throw error;
-    }
-    const remaining = end - Date.now();
-    if (remaining > 0) await delay(Math.min(2000, remaining));
-  }
-  throw new Error(`Stop unconfirmed for ${id}; inspect the profile and retry stop.`);
-}
-
-const { id } = await client.cloudBrowsers.create({ remark: 'My workflow' });
-try {
-  await client.cloudBrowsers.start(id, { proxy });
-  const profile = await client.cloudBrowsers.get(id);
-  console.log({ id: profile.id, status: profile.runtime.status });
-  // profile.runtime.connectUrl opens the interactive browser in an
-  // authenticated browser signed in as the profile owner.
-} finally {
-  await stopAndWait(id);
-}
-```
-
-`cloudBrowsers.launch({ proxy, tabs?, cookies?, fingerprint? })` creates a persistent profile and starts it in one request. Failed launches can return a profile id in `AdsCrawlAPIError.id`; inspect and stop that profile. If no id was received, inspect `cloudBrowsers.list()` before repeating the launch.
-
-`cloudBrowsers.list({ page?, pageSize? })` includes pagination and saved/running quotas. A stop response with `runtime.status: 'stopping'` means shutdown is pending and quota is still reserved. Closing the viewer does not stop billing. The SDK covers API-key endpoints; profile configuration `PATCH`/`DELETE` and viewer authentication require a dashboard session and are not included.
+See the [complete create/start/confirmed-stop example](./examples/cloud-browser.mjs) and [0.2 migration guide](./MIGRATION.md) for filters, CDP endpoint, file leases and multi-format capture.
 
 ## Configuration, deadlines, and cancellation
 
@@ -344,19 +296,19 @@ import AdsCrawl from 'adscrawl';
 const client = new AdsCrawl({
   apiKey: process.env.ADSCRAWL_API_KEY,
   baseURL: 'https://api.adscrawl.net',
-  timeoutMs: 90_000,
+  timeoutMs: 160_000,
   // fetch: customFetch,
 });
 
 const controller = new AbortController();
 const result = await client.markdown(
   { url: 'https://www.adscrawl.net', timeoutMs: 60_000 }, // Server task timeout.
-  { timeoutMs: 75_000, signal: controller.signal }, // HTTP deadline / cancellation.
+  { timeoutMs: 100_000, signal: controller.signal }, // HTTP deadline / cancellation.
 );
 console.log(result);
 ```
 
-The API key defaults to `ADSCRAWL_API_KEY`. The API origin defaults to `ADSCRAWL_BASE_URL`, then `ADSCRAWL_API_URL`, then `https://api.adscrawl.net`. HTTP deadlines cover both the request and reading its response. Ordinary calls default to 90 seconds; `cloudBrowsers.launch()` defaults to 195 seconds to allow startup and server cleanup unless you set a client or per-call deadline. For long tasks, set an HTTP deadline greater than the server task timeout. Cancellation or a deadline does not prove remote work stopped.
+The API key defaults to `ADSCRAWL_API_KEY`. The API origin defaults to `ADSCRAWL_BASE_URL`, then `ADSCRAWL_API_URL`, then `https://api.adscrawl.net`. HTTP deadlines cover both the request and reading its response. HTTP calls default to 160 seconds per request. For long tasks, set an HTTP deadline greater than the server task timeout. Cancellation or a deadline does not prove remote work stopped.
 
 ## Errors
 

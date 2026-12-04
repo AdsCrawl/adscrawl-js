@@ -1,6 +1,6 @@
 {
   "name": "adscrawl",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "TypeScript SDK for AdsCrawl: rendered HTML and Markdown, screenshots, structured extraction, remote CDP sessions, and cloud browsers.",
   "type": "module",
   "main": "./dist/cjs/index.js",
@@ -8,13 +8,28 @@
   "types": "./dist/esm/index.d.ts",
   "exports": {
     ".": {
-      "import": { "types": "./dist/esm/index.d.ts", "default": "./dist/esm/index.js" },
-      "require": { "types": "./dist/cjs/index.d.ts", "default": "./dist/cjs/index.js" }
+      "import": {
+        "types": "./dist/esm/index.d.ts",
+        "default": "./dist/esm/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/index.d.ts",
+        "default": "./dist/cjs/index.js"
+      }
     }
   },
-  "files": ["dist", "assets/adscrawl-logo.svg", "README.md", "README.zh-CN.md", "LICENSE"],
+  "files": [
+    "dist",
+    "assets/adscrawl-logo.svg",
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE",
+    "MIGRATION.md"
+  ],
   "sideEffects": false,
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "build": "node scripts/build.mjs",
     "typecheck": "tsc --noEmit",
@@ -23,11 +38,33 @@
     "test:package": "node scripts/test-package.mjs",
     "prepack": "npm run build"
   },
-  "repository": { "type": "git", "url": "git+https://github.com/AdsCrawl/adscrawl-js.git" },
-  "bugs": { "url": "https://github.com/AdsCrawl/adscrawl-js/issues" },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/AdsCrawl/adscrawl-js.git"
+  },
+  "bugs": {
+    "url": "https://github.com/AdsCrawl/adscrawl-js/issues"
+  },
   "homepage": "https://www.adscrawl.net/?utm_source=npm&utm_medium=sdk&utm_campaign=adscrawl-js",
   "license": "MIT",
-  "keywords": ["adscrawl", "web-scraping", "browser", "markdown", "screenshot", "playwright", "puppeteer", "cdp", "typescript", "ai", "extraction"],
-  "publishConfig": { "access": "public", "registry": "https://registry.npmjs.org/" },
-  "devDependencies": { "typescript": "~5.9.3" }
+  "keywords": [
+    "adscrawl",
+    "web-scraping",
+    "browser",
+    "markdown",
+    "screenshot",
+    "playwright",
+    "puppeteer",
+    "cdp",
+    "typescript",
+    "ai",
+    "extraction"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "devDependencies": {
+    "typescript": "~5.9.3"
+  }
 }

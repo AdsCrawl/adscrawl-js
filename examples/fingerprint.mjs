@@ -40,7 +40,7 @@ const png = await client.screenshot({
     hardware: 'random',
     doNotTrack: 'random',
   },
-}, { timeoutMs: 75_000 });
+}, { timeoutMs: 100_000 });
 
 const output = process.argv[3] ?? 'browserscan.png';
 await writeFile(output, png);

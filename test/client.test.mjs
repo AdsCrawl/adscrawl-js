@@ -19,7 +19,7 @@ const json = (body, status = 200, headers = {}) => new Response(JSON.stringify(b
 function mock(reply) {
   const calls = [];
   const client = new AdsCrawl({ apiKey, fetch: async (url, init) => {
-    calls.push({ url, init, body: init.body === undefined ? undefined : JSON.parse(init.body) });
+    calls.push({ url, init, body: typeof init.body === 'string' ? JSON.parse(init.body) : init.body });
     return typeof reply === 'function' ? reply(url, init) : reply;
   } });
   return { client, calls };
@@ -73,13 +73,15 @@ test('HTML stays text, article JSON stays structured, screenshot stays binary', 
   assert.equal(await mock(new Response('<html></html>')).client.html({ url: 'https://example.com' }), '<html></html>');
   assert.deepEqual(await mock(json(article)).client.article({ url: 'https://example.com' }), article);
   assert.deepEqual(await mock(json(article)).client.html({ url: 'https://example.com', contentMode: 'json' }), article);
-  assert.deepEqual(await mock(new Response(png)).client.screenshot({ url: 'https://example.com' }), png);
+  const image = mock((url) => url.includes('/screenshot') ? json({ screenshot: 'https://images.example/page.png' }) : new Response(png));
+  assert.deepEqual(await image.client.screenshot({ url: 'https://example.com' }), png);
+  assert.equal(image.calls[1].init.headers['x-api-key'], undefined);
 });
 test('empty content, invalid PNG, malformed JSON and wrong JSON shape are response errors', async () => {
   await assert.rejects(mock(new Response('  ')).client.markdown({ url: 'https://example.com' }), AdsCrawlResponseError);
   await assert.rejects(mock(new Response('not png')).client.screenshot({ url: 'https://example.com' }), AdsCrawlResponseError);
   await assert.rejects(mock(new Response('{')).client.article({ url: 'https://example.com' }), AdsCrawlResponseError);
-  await assert.rejects(mock(json({})).client.article({ url: 'https://example.com' }), AdsCrawlResponseError);
+  await assert.rejects(mock(json([])).client.article({ url: 'https://example.com' }), AdsCrawlResponseError);
 });
 test('proxy routing conflicts fail before spending credits', async () => {
   const { client, calls } = mock(json({}));
@@ -185,26 +187,86 @@ test('cloud list preserves account quotas, direct detail response and pagination
   assert.deepEqual(await mock(json(profile)).client.cloudBrowsers.get('browser-1'), profile);
   assert.deepEqual(await mock(json({ ok: true, id: 'browser-1' }, 201)).client.cloudBrowsers.create(), { ok: true, id: 'browser-1' });
 });
-test('cloud starts require a top-level proxy and pending stop stays pending', async () => {
+test('cloud starts use saved settings and pending stop stays pending', async () => {
   const { client, calls } = mock(json({ ok: true, runtime: { status: 'stopping' } }, 202));
-  assert.throws(() => client.cloudBrowsers.start('browser-1', {}), TypeError);
-  assert.throws(() => client.cloudBrowsers.launch({}), TypeError);
+  assert.throws(() => client.cloudBrowsers.launch({}), /launch was removed/);
   assert.equal(calls.length, 0);
   assert.equal((await client.cloudBrowsers.stop('browser-1')).runtime.status, 'stopping');
-  const running = mock(json({ ok: true, runtime: { status: 'running' } }));
-  await running.client.cloudBrowsers.start('browser-1', { proxy: { server: 'http://proxy.example.com:8080' } });
-  assert.equal(running.calls[0].body.proxy.server, 'http://proxy.example.com:8080');
+  const response = { ok: true, runtime: { status: 'running', cdpBaseUrl: null, connectUrl: 'https://app.example/live' }, cdpErrorCode: 'CLOUD_CDP_UNAVAILABLE' };
+  const running = mock(json(response));
+  assert.deepEqual(await running.client.cloudBrowsers.start('browser-1'), response);
+  assert.deepEqual(running.calls[0].body, {});
+  assert.throws(() => running.client.cloudBrowsers.start('browser-1', { proxy: {} }), /browserSettings/);
 });
-test('failed cloud launch preserves profile id/runtime for cleanup and never retries', async () => {
+test('failed cloud start preserves profile id/runtime for cleanup and never retries', async () => {
   const { client, calls } = mock(json({ error: 'Startup timed out', code: 'CLOUD_RUNTIME_TIMEOUT', id: 'browser-1', runtime: { status: 'stopping' } }, 504));
-  await assert.rejects(client.cloudBrowsers.launch({ proxy: { server: 'http://proxy.example.com:8080' } }), (e) => {
+  await assert.rejects(client.cloudBrowsers.start('browser-1'), (e) => {
     assert.equal(e.id, 'browser-1');
     assert.equal(e.body.runtime.status, 'stopping');
     return true;
   });
   assert.equal(calls.length, 1);
 });
-test('cloud launch returns persistent profile rather than an ephemeral CDP session', async () => {
-  const response = { ok: true, id: 'browser-1', source: 'launch', deleteOnStop: false, runtime: { status: 'running', connectUrl: 'https://example.com/viewer' } };
-  assert.deepEqual(await mock(json(response, 201)).client.cloudBrowsers.launch({ proxy: { server: 'http://proxy.example.com:8080' }, tabs: ['https://example.com'] }), response);
+test('generic JSON and multi-format captures preserve their envelopes', async () => {
+  const result = { products: [{ name: 'Example', price: 10 }] };
+  assert.deepEqual(await mock(json(result)).client.json({ url: 'https://example.com' }), result);
+  const envelope = { json: result, markdown: '# Example', screenshot: 'https://images.example/page.png' };
+  const { client, calls } = mock(json(envelope));
+  const formats = ['markdown', { type: 'json', prompt: 'Extract products', schema: { type: 'object' } }, 'screenshot'];
+  assert.deepEqual(await client.capture({ url: 'https://example.com', formats, maxAge: 0, storeInCache: false }), envelope);
+  assert.deepEqual(calls[0].body.formats, formats);
+  assert.equal('contentMode' in calls[0].body, false);
+  await assert.rejects(client.html({ url: 'https://example.com', formats, contentMode: 'json' }), TypeError);
+});
+test('screenshot validates URL, PNG and size without leaking credentials', async () => {
+  for (const url of ['http://images.example/x', 'https://user:password@images.example/x', 'file:///tmp/x']) {
+    const { client, calls } = mock(json({ screenshot: url }));
+    await assert.rejects(client.screenshot({ url: 'https://example.com' }), AdsCrawlResponseError);
+    assert.equal(calls.length, 1);
+  }
+  for (const reply of [() => new Response('not PNG'), () => new Response(png, { headers: { 'content-length': String(8 * 1024 * 1024 + 1) } }), () => new Response(new Uint8Array(8 * 1024 * 1024 + 1))]) {
+    const { client } = mock((url) => url.includes('/screenshot') ? json({ screenshot: 'https://images.example/x' }) : reply());
+    await assert.rejects(client.screenshot({ url: 'https://example.com' }), AdsCrawlResponseError);
+  }
+});
+test('cloud summaries and all list filters match the current API', async () => {
+  const summary = { id: 'browser-1', remark: '', updatedAt: '', lastOpenedAt: null, runtime: { status: 'stopped' } };
+  const response = { ok: true, data: [summary], pagination: {}, limit: 20, runningLimit: 1, runningCount: 0 };
+  const { client, calls } = mock(json(response));
+  assert.deepEqual(await client.cloudBrowsers.list({ remark: 'A B', status: 'stopped', region: 'US', id: ['a', 'b'] }), response);
+  const query = new URL(calls[0].url).searchParams;
+  assert.deepEqual(query.getAll('id'), ['a', 'b']);
+  assert.equal(query.get('remark'), 'A B');
+  assert.equal(query.get('status'), 'stopped');
+  assert.equal(query.get('region'), 'US');
+  assert.deepEqual(await mock(json(summary)).client.cloudBrowsers.get('browser-1'), summary);
+});
+test('saved settings, endpoint and connection-bound file operations use correct authentication', async () => {
+  const lease = { cdpToken: 'cdp-secret', connectionId: 'a'.repeat(32), leaseId: 'b'.repeat(32) };
+  const { client, calls } = mock((url, init) => {
+    if (url.endsWith('/cdp-endpoint')) return json({ ok: true, webSocketDebuggerUrl: 'wss://example/cdp?cdpToken=x' });
+    if (url.endsWith('/files')) return json({ fileId: 'file-1', name: 'report Q3.pdf', size: 0 });
+    if (url.endsWith('/downloads')) return json({ downloads: [] });
+    if (url.endsWith('/content')) return new Response('download');
+    return json({ ok: true });
+  });
+  await client.cloudBrowsers.update('profile', { browserSettings: { countryCode: 'US' }, accounts: [] });
+  await client.cloudBrowsers.delete('profile');
+  await client.cloudBrowsers.cdpEndpoint('profile', 'session');
+  await client.cloudBrowsers.uploadFile('profile', 'session', lease, 'report Q3.pdf', new Uint8Array());
+  await client.cloudBrowsers.listDownloads('profile', 'session', lease);
+  assert.equal(new TextDecoder().decode(await client.cloudBrowsers.downloadFile('profile', 'session', 'file/1', lease)), 'download');
+  assert.equal(calls[0].init.method, 'PATCH');
+  assert.equal(calls[1].init.method, 'DELETE');
+  assert.equal(calls[3].init.headers['content-length'], '0');
+  assert.equal(calls[3].init.headers['X-Cloud-File-Name'], 'report%20Q3.pdf');
+  assert.equal(calls[4].init.headers['X-Cloud-CDP-Lease'], lease.leaseId);
+  assert.equal(calls[5].url.endsWith('/downloads/file%2F1/content'), true);
+  assert.throws(() => client.cloudBrowsers.uploadFile('p', 's', lease, '../x', new Uint8Array()), TypeError);
+  assert.throws(() => client.cloudBrowsers.listDownloads('p', 's', { ...lease, leaseId: 'bad' }), TypeError);
+});
+test('similar sites accepts 20 candidates and preserves URLs', async () => {
+  const response = { target: { url: 'https://example.com' }, candidates: Array.from({ length: 20 }, () => ({ url: 'https://github.com/AdsCrawl/skills?tab=readme#install', score: 85 })) };
+  assert.deepEqual(await mock(json(response)).client.similarSites({ url: 'https://example.com', limit: 20 }), response);
+  assert.throws(() => mock(json(response)).client.similarSites({ url: 'https://example.com', limit: 21 }), TypeError);
 });

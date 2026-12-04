@@ -1,5 +1,5 @@
 export interface RequestOptions {
-  /** HTTP deadline, including reading the response body. Default: 90 seconds. */
+  /** HTTP deadline per request, including reading the body. Default: 160 seconds. */
   timeoutMs?: number;
   signal?: AbortSignal;
 }
@@ -80,25 +80,29 @@ export type PageOptions = BrowserSettings & {
   waitUntil?: WaitUntil;
   /** Server navigation/task timeout, separate from RequestOptions.timeoutMs. */
   timeoutMs?: number;
+  timeout?: number;
 };
 
 export type ContentMode = 'html' | 'markdown' | 'json';
-export type HtmlOptions = PageOptions & { contentMode?: ContentMode; selector?: string };
-export type ContentOptions = PageOptions & { selector?: string };
+export type JsonObject = Record<string, unknown>;
+export type CaptureFormat = ContentMode | 'screenshot' | { type: 'json'; prompt?: string; schema?: JsonObject };
+export type ContentOptions = PageOptions & {
+  selector?: string;
+  extractionMode?: 'page' | 'article';
+  onlyMainContent?: boolean;
+  maxAge?: number;
+  storeInCache?: boolean;
+};
+export type HtmlOptions = ContentOptions & { fullPage?: boolean } & (
+  | { contentMode?: ContentMode; formats?: never }
+  | { contentMode?: never; formats: CaptureFormat[] }
+);
+export interface CaptureResult extends JsonObject { html?: string; markdown?: string; json?: JsonObject; screenshot?: string }
+export interface ScreenshotResult { screenshot: string }
 export type ScreenshotOptions = PageOptions & { fullPage?: boolean; selector?: string };
 
-export interface Article {
-  title: string;
-  byline: string | null;
-  excerpt: string | null;
-  siteName: string | null;
-  lang: string | null;
-  dir: string | null;
-  content: string;
-  textContent: string;
-  length: number;
-  publishedTime: string | null;
-}
+/** @deprecated JSON extraction has no fixed article schema. Use JsonObject. */
+export type Article = JsonObject;
 
 export interface WaitFor { selector?: string; text?: string; timeoutMs?: number }
 export type Action =
@@ -198,19 +202,20 @@ export interface CloudRuntime {
   runtimeKind?: 'neko' | 'worker_cdp';
   status: 'starting' | 'running' | 'stopping' | 'stopped';
   sessionId?: string;
-  expiresAt?: string;
+  expiresAt?: string | null;
+  idleExpiresAt?: string | null;
   /** Requires the profile owner's login session; closing it does not stop billing. */
-  connectUrl?: string;
-  cdpBaseUrl?: string;
+  connectUrl?: string | null;
+  cdpBaseUrl?: string | null;
 }
 export interface CloudBrowser {
   id: string;
-  source: 'manual' | 'launch';
-  deleteOnStop: boolean;
+  source?: 'manual' | 'launch';
+  deleteOnStop?: boolean;
   remark: string;
-  browserSettings: BrowserSettings;
-  proxyDisplayIp: string | null;
-  proxyDisplayRegion: string | null;
+  browserSettings?: BrowserSettings;
+  proxyDisplayIp?: string | null;
+  proxyDisplayRegion?: string | null;
   lastOpenedAt: string | null;
   updatedAt: string;
   runtime: CloudRuntime;
@@ -226,16 +231,22 @@ export interface CloudBrowserList {
   runningCount: number;
   traceId?: string;
 }
-export interface ListCloudBrowsersOptions { page?: number; pageSize?: number }
+export interface ListCloudBrowsersOptions {
+  page?: number; pageSize?: number; remark?: string; status?: CloudRuntime['status']; region?: string; id?: string[];
+}
 export interface CreateCloudBrowserOptions { remark?: string; browserSettings?: BrowserSettings }
+export interface UpdateCloudBrowserOptions extends CreateCloudBrowserOptions {
+  /** Replaces the saved login list. An empty list clears it. */
+  accounts?: { domainName: string; username: string; password?: string }[];
+}
 export interface CreatedCloudBrowser { ok: true; id: string; traceId?: string }
 export interface StartCloudBrowserOptions {
-  /** Required on EVERY API-key start, even if saved in the profile. */
-  proxy: Proxy;
-  cookies?: Cookie[];
-  fingerprint?: Fingerprint;
+  includeCdp?: boolean;
+  apiKeyId?: string;
 }
+/** @deprecated The launch endpoint was removed. Create a profile, then start it. */
 export interface LaunchCloudBrowserOptions extends StartCloudBrowserOptions {
+  proxy?: Proxy;
   tabs?: (string | { url: string; active?: boolean })[];
 }
 export interface CloudBrowserRunResult {
@@ -246,9 +257,20 @@ export interface CloudBrowserRunResult {
   deleteOnStop?: boolean;
   deleted?: boolean;
   traceId?: string;
+  cdpErrorCode?: string;
 }
 export interface LaunchedCloudBrowser extends CloudBrowserRunResult {
   id: string;
   source: 'launch';
   deleteOnStop: false;
 }
+
+export interface CloudCdpEndpoint { ok: true; webSocketDebuggerUrl: string }
+/** Obtain on the same root CDP connection with AdsCrawl.getFileLease; keep it open. */
+export interface CloudFileLease { cdpToken: string; connectionId: string; leaseId: string }
+export interface CloudUploadedFile { fileId: string; name: string; size: number }
+export interface CloudDownload { id: string; name: string; size: number; status: 'inProgress' | 'completed' | 'canceled' }
+export interface CloudDownloads { downloads: CloudDownload[] }
+export interface SimilarSitesOptions { url: string; limit?: number; countryCode?: string; timeoutMs?: number }
+export interface SimilarSite { url: string; score?: number; metadata?: JsonObject; [key: string]: unknown }
+export interface SimilarSitesResult { target: JsonObject; candidates: SimilarSite[]; [key: string]: unknown }

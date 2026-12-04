@@ -15,7 +15,7 @@ try {
   const [pack] = JSON.parse(output.slice(output.indexOf('[\n')));
   const files = pack.files.map((file) => file.path);
   for (const file of files) {
-    assert.ok(file.startsWith('dist/') || ['package.json', 'README.md', 'README.zh-CN.md', 'LICENSE', 'assets/adscrawl-logo.svg'].includes(file), `Unexpected packed file: ${file}`);
+    assert.ok(file.startsWith('dist/') || ['package.json', 'README.md', 'README.zh-CN.md', 'MIGRATION.md', 'LICENSE', 'assets/adscrawl-logo.svg'].includes(file), `Unexpected packed file: ${file}`);
   }
   assert.ok(files.includes('dist/esm/index.d.ts'));
   assert.ok(files.includes('dist/cjs/index.d.ts'));
@@ -39,8 +39,9 @@ async function extract() {
 }
 // @ts-expect-error proxy and countryCode are mutually exclusive
 client.markdown({ url: 'https://example.com', proxy: { server: 'http://example.com:8080' }, countryCode: 'US' });
-// @ts-expect-error a top-level proxy is mandatory for API key starts
 client.cloudBrowsers.start('browser-1', {});
+client.cloudBrowsers.start('browser-1');
+client.capture({ url: 'https://example.com', formats: [{ type: 'json', prompt: 'Extract products' }] });
 // @ts-expect-error a proxy password requires a username
 client.cloudBrowsers.launch({ proxy: { server: 'http://example.com:8080', password: 'secret' } });
 `;

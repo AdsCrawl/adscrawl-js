@@ -49,13 +49,13 @@ export function redact(value: unknown, secrets: string[]): unknown {
     let text = value;
     for (const secret of secrets) if (secret) text = text.split(secret).join('[REDACTED]');
     return text
-      .replace(/([?&](?:token|controlToken|apiKey|api_key)=)[^&#\s"<>]+/gi, '$1[REDACTED]')
+      .replace(/([?&](?:token|controlToken|cdpToken|leaseId|apiKey|api_key)=)[^&#\s"<>]+/gi, '$1[REDACTED]')
       .replace(/(\b(?:https?|socks5):\/\/)[^\s/@]+:[^\s/@]+@/gi, '$1[REDACTED]@');
   }
   if (Array.isArray(value)) return value.map((item) => redact(item, secrets));
   if (isRecord(value)) {
     return Object.fromEntries(Object.entries(value).map(([key, item]) => [key,
-      /^(api[-_]?key|x-api-key|authorization|password|username|cookies?|token|controlToken|webSocketDebuggerUrl|cdpBaseUrl|controlUrl|connectUrl)$/i.test(key)
+      /^(api[-_]?key|x-api-key|authorization|password|username|cookies?|token|controlToken|cdpToken|leaseId|webSocketDebuggerUrl|cdpBaseUrl|controlUrl|connectUrl)$/i.test(key)
         ? '[REDACTED]' : redact(item, secrets),
     ]));
   }

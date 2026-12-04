@@ -11,8 +11,8 @@ Since `adscrawl` does not exist on npm yet, bootstrap the first release with a t
 1. Sign in to the npm account that should own `adscrawl` and complete email verification and npm's required authentication setup.
 2. In npm **Access Tokens → Generate New Token**, create a short-lived granular token. Enable **Bypass two-factor authentication**, and set **Packages and scopes → Permissions** to **Read and write (publish and stage)**. For the new, unscoped package, select **All Packages**; the package cannot be selected individually before it exists. Organization permissions are not required.
 3. In GitHub **Settings → Environments → NPM_TOKEN**, add an environment secret named `NPM_TOKEN` and paste the token as its value. The publish job uses this environment. A [repository Actions secret](https://github.com/AdsCrawl/adscrawl-js/settings/secrets/actions) with the same name also works when no environment secret overrides it. Never paste it into code, issues, or chat.
-4. Open [Publish to npm](https://github.com/AdsCrawl/adscrawl-js/actions/workflows/publish.yml), select **Run workflow**, choose `main`, then run it. This publishes the version in `package.json`, currently `0.1.0`.
-5. Check the workflow is green and `npm view adscrawl version` returns `0.1.0`. A published version cannot be overwritten; bump the version before the next release.
+4. Open [Publish to npm](https://github.com/AdsCrawl/adscrawl-js/actions/workflows/publish.yml), select **Run workflow**, choose `main`, then run it. This publishes the version in `package.json`, currently `0.2.0`.
+5. Check the workflow is green and `npm view adscrawl version` returns `0.2.0`. A published version cannot be overwritten; bump the version before the next release.
 6. Configure Trusted Publisher below, then delete the GitHub `NPM_TOKEN` secret from the environment and repository, if present and revoke the temporary npm token.
 
 See [npm's granular token instructions](https://docs.npmjs.com/creating-and-viewing-access-tokens/). The token is available only to the publish step, not dependency installation or tests. Publishing makes the version publicly installable.
@@ -52,7 +52,7 @@ npm version patch
 git push origin main --follow-tags
 ```
 
-For example, this advances `0.1.0` to `0.1.1`, creates `v0.1.1`, and starts automatic publishing when the tag reaches GitHub. You can also use **Run workflow** on `main` after updating and pushing `package.json`. Tag names must exactly match the package version, and manual publishing from unrelated branches is rejected. Only publish versions ready for users; npm's default distribution tag is `latest`.
+For example, this advances `0.2.0` to `0.2.1`, creates `v0.2.1`, and starts automatic publishing when the tag reaches GitHub. You can also use **Run workflow** on `main` after updating and pushing `package.json`. Tag names must exactly match the package version, and manual publishing from unrelated branches is rejected. Only publish versions ready for users; npm's default distribution tag is `latest`.
 
 ## Contract verification
 

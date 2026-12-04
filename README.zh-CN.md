@@ -14,6 +14,9 @@
 
 支持 Node.js 20+、TypeScript、ESM 和 CommonJS，零运行时依赖。
 
+
+> 本分支面向 0.2.0；注册表发布前请从此仓库构建/安装。已发布的 0.1.0 不支持最新截图、JSON 与云浏览器契约。详情见 [迁移说明](./MIGRATION.md)。
+
 ## 安装与快速开始
 
 ```bash
@@ -46,8 +49,8 @@ import AdsCrawl from 'adscrawl';
 const client = new AdsCrawl();
 const html = await client.html({ url: 'https://www.adscrawl.net' });
 console.log(html);
-const article = await client.article({ url: 'https://www.adscrawl.net' });
-console.log(article.title, article.textContent);
+const article = await client.json({ url: 'https://www.adscrawl.net' });
+console.log(article);
 
 const png = await client.screenshot({
   url: 'https://www.adscrawl.net',
@@ -65,7 +68,7 @@ const result = await client.spa.extract({
 console.log(result.data);
 ```
 
-`html()` 默认为 HTML 字符串；指定 `contentMode: 'markdown'` 返回 Markdown，指定 `'json'` 返回结构化文章。截图返回 `Uint8Array`。`selector` 可用于提取或截图单个元素。网页接口支持视口、语言、时区、Cookie、指纹和 User-Agent 设置；`countryCode` 与自定义 `proxy` 不能同时传入。
+`html()` 默认为 HTML 字符串；指定 `contentMode: 'markdown'` 返回 Markdown，指定 `'json'` 返回字段由页面决定的 JSON 对象。截图返回 `Uint8Array`。`selector` 可用于提取或截图单个元素。网页接口支持视口、语言、时区、Cookie、指纹和 User-Agent 设置；`countryCode` 与自定义 `proxy` 不能同时传入。
 
 ## Proxy 与指纹参数：BrowserScan 截图
 
@@ -113,7 +116,7 @@ const png = await client.screenshot({
     hardware: 'random',
     doNotTrack: 'random',
   },
-}, { timeoutMs: 75_000 });
+}, { timeoutMs: 100_000 });
 
 const output = 'browserscan.png';
 await writeFile(output, png);
@@ -168,7 +171,13 @@ try {
 
 ## 云浏览器
 
-提供 `client.cloudBrowsers.create/list/get/start/stop/launch`。每次使用 API key 启动，都必须传入顶层 `proxy`。停止保留配置；返回 `stopping` 时，仍需查询直到实际状态为 `stopped`。关闭浏览器查看页面不会停止计费。完整清理示例见 [`examples/cloud-browser.mjs`](./examples/cloud-browser.mjs)。仅支持 API key 可访问的接口，配置修改、删除和查看页面需要控制台登录会话。
+先创建保存的配置，再调用 start。代理、Cookie、指纹放在 create/update 的 browserSettings 中，启动时传空参数即可。旧 launch 已移除，SDK 会直接提示迁移。
+
+启动结果可同时提供签名 CDP 链接与 Live 地址。CDP 链接为空时检查 cdpErrorCode 并重新获取 endpoint，不要重复启动。Live 需要拥有者登录；可实时查看 Agent 操作，并人工完成登录或验证码。关闭 CDP 或 Live 不会停止实例。
+
+stop 返回 stopping 表示仍在关闭，需查询到 stopped 后才确认释放。配置在停止后保留，delete 只能删除已停止的配置。列表与详情返回摘要，不保证包含 browserSettings。
+
+完整的创建、启动与确认停止示例：[examples/cloud-browser.mjs](./examples/cloud-browser.mjs)。新增筛选参数、CDP endpoint、文件 lease 接口与多格式采集见 [0.2 迁移说明](./MIGRATION.md)。
 
 ## 超时与错误
 
@@ -180,7 +189,7 @@ const client = new AdsCrawl();
 try {
   const markdown = await client.markdown(
     { url: 'https://www.adscrawl.net', timeoutMs: 60_000 },
-    { timeoutMs: 75_000 },
+    { timeoutMs: 100_000 },
   );
   console.log(markdown);
 } catch (error) {
@@ -192,7 +201,7 @@ try {
 }
 ```
 
-第一组 `timeoutMs` 是服务端任务超时，第二组是 HTTP 总超时，也可传入 `signal` 取消。普通 HTTP 请求默认 90 秒；云浏览器一键启动默认 195 秒，可被客户端或单次请求设置覆盖。超时、取消不代表远程浏览器已停止。
+第一组 `timeoutMs` 是服务端任务超时，第二组是 HTTP 总超时，也可传入 `signal` 取消。HTTP 请求默认 160 秒，可被客户端或单次请求设置覆盖。超时、取消不代表远程浏览器已停止。
 
 错误包括 `AdsCrawlAPIError`、`AdsCrawlTimeoutError`、`AdsCrawlConnectionError`、`AdsCrawlResponseError`。API 错误保留状态码、错误代码和脱敏响应体。SDK 不自动重试请求，避免重复计费或重复创建浏览器。云浏览器启动失败如返回 `error.id`，请查询并清理该配置对应的实例。
 

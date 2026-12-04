@@ -8,6 +8,8 @@ import type {
   CreateSessionOptions, ExtractionResult, HtmlOptions, InspectionResult, LaunchedCloudBrowser,
   LaunchCloudBrowserOptions, ListCloudBrowsersOptions, LiveToken, OkResult, RequestOptions,
   ScreenshotOptions, SessionList, SpaOptions, StartCloudBrowserOptions, TemplateList,
+  CaptureFormat, CaptureResult, ScreenshotResult, UpdateCloudBrowserOptions, CloudCdpEndpoint,
+  CloudFileLease, CloudUploadedFile, CloudDownloads, SimilarSitesOptions, SimilarSitesResult,
 } from './types.js';
 
 type Guard = (value: unknown) => boolean;
@@ -17,7 +19,7 @@ const session: Guard = (v) => isRecord(v) && typeof v.sessionId === 'string'
   && typeof v.expiresAt === 'string' && typeof v.cdpBaseUrl === 'string';
 const runtime: Guard = (v) => isRecord(v) && ['starting', 'running', 'stopping', 'stopped'].includes(String(v.status));
 const runResult: Guard = (v) => ok(v) && isRecord(v) && runtime(v.runtime);
-const cloud: Guard = (v) => isRecord(v) && typeof v.id === 'string' && runtime(v.runtime) && isRecord(v.browserSettings);
+const cloud: Guard = (v) => isRecord(v) && typeof v.id === 'string' && runtime(v.runtime);
 const page: Guard = (v) => isRecord(v) && typeof v.url === 'string' && typeof v.title === 'string';
 
 function env(key: string): string | undefined {
@@ -44,7 +46,6 @@ export class AdsCrawl {
   #baseURL: string;
   #fetch: typeof globalThis.fetch;
   #timeoutMs: number;
-  #customTimeout: boolean;
 
   constructor(options: AdsCrawlOptions = {}) {
     const apiKey = options.apiKey ?? env('ADSCRAWL_API_KEY');
@@ -61,39 +62,53 @@ export class AdsCrawl {
     const fetcher = options.fetch ?? globalThis.fetch;
     if (typeof fetcher !== 'function') throw new TypeError('A fetch implementation is required (Node.js 20+).');
     this.#fetch = fetcher.bind(globalThis);
-    this.#timeoutMs = deadline(options.timeoutMs ?? 90_000);
-    this.#customTimeout = options.timeoutMs !== undefined;
+    this.#timeoutMs = deadline(options.timeoutMs ?? 160_000);
   }
 
+  html(params: HtmlOptions & { formats: CaptureFormat[] }, options?: RequestOptions): Promise<CaptureResult>;
   html(params: HtmlOptions & { contentMode: 'json' }, options?: RequestOptions): Promise<Article>;
-  html(params: HtmlOptions & { contentMode?: 'html' | 'markdown' }, options?: RequestOptions): Promise<string>;
-  html(params: HtmlOptions, options?: RequestOptions): Promise<string | Article>;
-  async html(params: HtmlOptions, options: RequestOptions = {}): Promise<string | Article> {
-    if (params.contentMode === 'json') {
-      return this.#json<Article>('POST', '/html', params, options, (v) => isRecord(v)
-        && typeof v.title === 'string' && typeof v.content === 'string'
-        && typeof v.textContent === 'string' && typeof v.length === 'number');
-    }
+  html(params: HtmlOptions & { contentMode?: 'html' | 'markdown'; formats?: never }, options?: RequestOptions): Promise<string>;
+  html(params: HtmlOptions, options?: RequestOptions): Promise<string | Article | CaptureResult>;
+  async html(params: HtmlOptions, options: RequestOptions = {}): Promise<string | Article | CaptureResult> {
+    if (params.formats !== undefined && params.contentMode !== undefined) throw new TypeError('formats and contentMode cannot be combined.');
+    if (params.contentMode === 'json' || params.formats !== undefined) return this.#json('POST', '/html', params, options);
     return this.#request('POST', '/html', params, options, async (response) => {
       const text = await response.text();
       if (!text.trim()) throw new AdsCrawlResponseError('AdsCrawl returned empty page content.');
       return text;
     });
   }
-
+  capture(params: ContentOptions & { formats: CaptureFormat[]; fullPage?: boolean }, options?: RequestOptions): Promise<CaptureResult> {
+    return this.html(params, options);
+  }
   markdown(params: ContentOptions, options?: RequestOptions): Promise<string> {
     return this.html({ ...params, contentMode: 'markdown' }, options);
   }
-  article(params: ContentOptions, options?: RequestOptions): Promise<Article> {
+  json(params: ContentOptions, options?: RequestOptions): Promise<Article> {
     return this.html({ ...params, contentMode: 'json' }, options);
   }
-  screenshot(params: ScreenshotOptions, options: RequestOptions = {}): Promise<Uint8Array> {
-    return this.#request('POST', '/screenshot', params, options, async (response) => {
-      const bytes = new Uint8Array(await response.arrayBuffer());
-      const signature = [137, 80, 78, 71, 13, 10, 26, 10];
-      if (!signature.every((byte, i) => bytes[i] === byte)) throw new AdsCrawlResponseError('AdsCrawl returned an invalid PNG screenshot.');
+  /** @deprecated Use json(); extracted fields depend on the page and instructions. */
+  article(params: ContentOptions, options?: RequestOptions): Promise<Article> { return this.json(params, options); }
+  screenshotUrl(params: ScreenshotOptions, options: RequestOptions = {}): Promise<ScreenshotResult> {
+    return this.#json('POST', '/screenshot', params, options,
+      (v) => isRecord(v) && typeof v.screenshot === 'string');
+  }
+  async screenshot(params: ScreenshotOptions, options: RequestOptions = {}): Promise<Uint8Array> {
+    const result = await this.screenshotUrl(params, options);
+    let url: URL;
+    try { url = new URL(result.screenshot); } catch { throw new AdsCrawlResponseError('Invalid screenshot URL.'); }
+    if (url.protocol !== 'https:' || url.username || url.password) throw new AdsCrawlResponseError('Invalid screenshot URL.');
+    return this.#request('GET', '', undefined, options, async (response) => {
+      const bytes = await readBytes(response, 8 * 1024 * 1024);
+      if (![137, 80, 78, 71, 13, 10, 26, 10].every((byte, i) => bytes[i] === byte)) throw new AdsCrawlResponseError('AdsCrawl returned an invalid PNG screenshot.');
       return bytes;
-    });
+    }, false, [result.screenshot], { absoluteURL: url.href });
+  }
+  similarSites(params: SimilarSitesOptions, options: RequestOptions = {}): Promise<SimilarSitesResult> {
+    if (params.limit !== undefined && (!Number.isInteger(params.limit) || params.limit < 1 || params.limit > 20)) throw new TypeError('limit must be an integer from 1 to 20.');
+    return this.#json('POST', '/similar-sites', params, options,
+      (v) => isRecord(v) && isRecord(v.target) && Array.isArray(v.candidates)
+        && v.candidates.every((c) => isRecord(c) && typeof c.url === 'string'));
   }
 
   readonly spa = {
@@ -136,12 +151,14 @@ export class AdsCrawl {
     },
   };
 
-  /** API-key operations only. Configuration PATCH/DELETE and viewer access require a dashboard session. */
+  /** Saved profiles. Closing CDP or Live does not stop the runtime. */
   readonly cloudBrowsers = {
     list: (params: ListCloudBrowsersOptions = {}, options: RequestOptions = {}): Promise<CloudBrowserList> => {
       const query = new URLSearchParams();
       if (params.page !== undefined) query.set('page', String(params.page));
       if (params.pageSize !== undefined) query.set('pageSize', String(params.pageSize));
+      for (const key of ['remark', 'status', 'region'] as const) if (params[key] !== undefined) query.set(key, params[key]!);
+      for (const id of params.id ?? []) query.append('id', id);
       return this.#json('GET', `/cloud-browsers${query.size ? `?${query}` : ''}`, undefined, options,
         (v) => ok(v) && isRecord(v) && Array.isArray(v.data) && v.data.every(cloud)
           && isRecord(v.pagination) && typeof v.limit === 'number'
@@ -151,26 +168,41 @@ export class AdsCrawl {
       this.#json('POST', '/cloud-browsers', params, options, (v) => ok(v) && isRecord(v) && typeof v.id === 'string'),
     get: (id: string, options: RequestOptions = {}): Promise<CloudBrowser> =>
       this.#json('GET', `/cloud-browsers/${idPath(id)}`, undefined, options, cloud),
-    start: (id: string, params: StartCloudBrowserOptions, options: RequestOptions = {}): Promise<CloudBrowserRunResult> => {
-      this.#requireProxy(params);
+    update: (id: string, params: UpdateCloudBrowserOptions, options: RequestOptions = {}): Promise<OkResult> =>
+      this.#json('PATCH', `/cloud-browsers/${idPath(id)}`, params, options, ok),
+    delete: (id: string, options: RequestOptions = {}): Promise<OkResult> =>
+      this.#json('DELETE', `/cloud-browsers/${idPath(id)}`, undefined, options, ok),
+    start: (id: string, params: StartCloudBrowserOptions = {}, options: RequestOptions = {}): Promise<CloudBrowserRunResult> => {
+      if ('proxy' in params || 'cookies' in params || 'fingerprint' in params) throw new TypeError('Save proxy, cookies and fingerprint in browserSettings using create/update before start.');
       return this.#json('POST', `/cloud-browsers/${idPath(id)}/start`, params, options, runResult);
     },
     stop: (id: string, options: RequestOptions = {}): Promise<CloudBrowserRunResult> =>
       this.#json('POST', `/cloud-browsers/${idPath(id)}/stop`, undefined, options, runResult),
-    launch: (params: LaunchCloudBrowserOptions, options: RequestOptions = {}): Promise<LaunchedCloudBrowser> => {
-      this.#requireProxy(params);
-      const launchOptions = { ...options, timeoutMs: options.timeoutMs ?? (this.#customTimeout ? this.#timeoutMs : 195_000) };
-      return this.#json('POST', '/cloud-browsers/launch', params, launchOptions,
-        (v) => runResult(v) && isRecord(v) && typeof v.id === 'string' && v.source === 'launch' && v.deleteOnStop === false);
+    /** @deprecated Removed endpoint. Create a saved profile, then start(id). */
+    launch: (_params: LaunchCloudBrowserOptions, _options: RequestOptions = {}): Promise<LaunchedCloudBrowser> => {
+      throw new TypeError('Cloud browser launch was removed (CLOUD_BROWSER_LAUNCH_REMOVED). Use create(), then start(id).');
     },
+    cdpEndpoint: (id: string, sessionId: string, options: RequestOptions = {}): Promise<CloudCdpEndpoint> =>
+      this.#json('GET', `${filePath(id, sessionId)}/cdp-endpoint`, undefined, options,
+        (v) => ok(v) && isRecord(v) && typeof v.webSocketDebuggerUrl === 'string'),
+    uploadFile: (id: string, sessionId: string, lease: CloudFileLease, name: string, bytes: Uint8Array, options: RequestOptions = {}): Promise<CloudUploadedFile> => {
+      const length = new TextEncoder().encode(name).length;
+      if (!length || length > 240 || name.trim() !== name || name === '.' || name === '..' || /[\/\\\x00-\x1f\x7f]/.test(name)) throw new TypeError('Invalid upload filename.');
+      if (bytes.byteLength > 32 * 1024 * 1024) throw new TypeError('Upload exceeds 32 MiB.');
+      return this.#json('POST', `${filePath(id, sessionId)}/files`, undefined, options,
+        (v) => isRecord(v) && typeof v.fileId === 'string' && typeof v.size === 'number', true, Object.values(lease),
+        { headers: { ...leaseHeaders(lease), 'X-Cloud-File-Name': encodeURIComponent(name), 'content-type': 'application/octet-stream', 'content-length': String(bytes.byteLength) }, rawBody: bytes });
+    },
+    listDownloads: (id: string, sessionId: string, lease: CloudFileLease, options: RequestOptions = {}): Promise<CloudDownloads> =>
+      this.#json('GET', `${filePath(id, sessionId)}/downloads`, undefined, options,
+        (v) => isRecord(v) && Array.isArray(v.downloads), true, Object.values(lease), { headers: leaseHeaders(lease) }),
+    downloadFile: (id: string, sessionId: string, fileId: string, lease: CloudFileLease, options: RequestOptions = {}): Promise<Uint8Array> =>
+      this.#request('GET', `${filePath(id, sessionId)}/downloads/${idPath(fileId)}/content`, undefined, options,
+        (response) => readBytes(response, 128 * 1024 * 1024), true, Object.values(lease), { headers: leaseHeaders(lease) }),
   };
 
-  #requireProxy(params: unknown): void {
-    if (!isRecord(params) || !isRecord(params.proxy)) throw new TypeError('Cloud browser starts and launches require an explicit top-level proxy.');
-  }
-
   #json<T>(method: string, path: string, body: unknown, options: RequestOptions, guard: Guard = record,
-    authenticate = true, secrets: string[] = []): Promise<T> {
+    authenticate = true, secrets: string[] = [], extra: TransportExtras = {}): Promise<T> {
     return this.#request(method, path, body, options, async (response) => {
       let value: unknown;
       try { value = await response.json(); }
@@ -180,11 +212,11 @@ export class AdsCrawl {
       }
       if (!guard(value)) throw new AdsCrawlResponseError('AdsCrawl returned an unexpected JSON response shape.');
       return value as T;
-    }, authenticate, secrets);
+    }, authenticate, secrets, extra);
   }
 
   async #request<T>(method: string, path: string, body: unknown, options: RequestOptions,
-    decode: (response: Response) => Promise<T>, authenticate = true, additionalSecrets: string[] = []): Promise<T> {
+    decode: (response: Response) => Promise<T>, authenticate = true, additionalSecrets: string[] = [], extra: TransportExtras = {}): Promise<T> {
     validateRouting(body);
     const timeoutMs = deadline(options.timeoutMs ?? this.#timeoutMs);
     options.signal?.throwIfAborted();
@@ -195,14 +227,15 @@ export class AdsCrawl {
     const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
     const secrets = [this.#apiKey, ...collectSecrets(body), ...additionalSecrets];
     try {
-      const headers: Record<string, string> = { 'user-agent': 'adscrawl-js' };
+      const headers: Record<string, string> = { 'user-agent': 'adscrawl-js', ...extra.headers };
       if (authenticate) headers['x-api-key'] = this.#apiKey;
       const init: RequestInit = { method, headers, signal: controller.signal, redirect: 'error' };
       if (body !== undefined) {
         headers['content-type'] = 'application/json';
         init.body = JSON.stringify(body);
       }
-      const response = await this.#fetch(`${this.#baseURL}${path}`, init);
+      if (extra.rawBody !== undefined) init.body = extra.rawBody.slice().buffer as ArrayBuffer;
+      const response = await this.#fetch(extra.absoluteURL ?? `${this.#baseURL}${path}`, init);
       if (!response.ok) {
         const text = await response.text();
         let value: unknown = text;
@@ -225,4 +258,31 @@ export class AdsCrawl {
       options.signal?.removeEventListener('abort', onAbort);
     }
   }
+}
+
+interface TransportExtras { absoluteURL?: string; headers?: Record<string, string>; rawBody?: Uint8Array }
+function filePath(id: string, sessionId: string): string { return `/cloud-browsers/${idPath(id)}/sessions/${idPath(sessionId)}`; }
+function leaseHeaders(lease: CloudFileLease): Record<string, string> {
+  if (!lease.cdpToken || /[\r\n]/.test(lease.cdpToken) || !/^[a-f0-9]{32}$/.test(lease.connectionId) || !/^[a-f0-9]{32}$/.test(lease.leaseId)) throw new TypeError('Invalid CDP file lease.');
+  return { 'X-Cloud-CDP-Token': lease.cdpToken, 'X-Cloud-CDP-Connection': lease.connectionId, 'X-Cloud-CDP-Lease': lease.leaseId };
+}
+async function readBytes(response: Response, limit: number): Promise<Uint8Array> {
+  if (Number(response.headers.get('content-length')) > limit) { await response.body?.cancel(); throw new AdsCrawlResponseError('Download exceeds size limit.'); }
+  const reader = response.body?.getReader();
+  if (!reader) return new Uint8Array();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > limit) { await reader.cancel(); throw new AdsCrawlResponseError('Download exceeds size limit.'); }
+      chunks.push(value);
+    }
+  } finally { reader.releaseLock(); }
+  const result = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) { result.set(chunk, offset); offset += chunk.byteLength; }
+  return result;
 }
